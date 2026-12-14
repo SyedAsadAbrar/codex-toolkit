@@ -55,7 +55,7 @@ def hooks_text(old, node, usage, previous):
     data = json.loads(old) if old.strip() else {}
     hooks = data.setdefault("hooks", {})
     command = f"{shlex.quote(node)} {shlex.quote(str(usage))}"
-    for event in ("UserPromptSubmit", "PostModelRequest"):
+    for event in ("UserPromptSubmit", "PostModelRequest", "PostToolUse"):
         entries = hooks.setdefault(event, [])
         # Remove only the exact prior managed handler, not unrelated handlers.
         for entry in list(entries):
