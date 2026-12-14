@@ -8,6 +8,7 @@ auth.json
 config.toml
 hooks.json
 usage.jsonl*
+usage-fingerprint.key
 managed.json
 backups/
 sessions/

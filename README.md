@@ -96,12 +96,82 @@ session. Use the native model picker for existing chats.
 codex-usage
 ```
 
-After hooks are trusted, the report summarizes observed model request attempts,
-available token counts and recommended-vs-active models. It does not collect
-prompt text, source files, messages, credentials, error text or working
-directories; data remains in the local Codex home. Counts can be incomplete,
-include retries and do not represent billing totals; the 5 MiB log cap
-requires archival or removal to resume logging.
+After hooks are trusted, the default report summarizes observed model request
+attempts, available token counts and recommended-vs-active models.
+
+For real work in the native VS Code chat, finish your current task, install
+the update, reload the VS Code window, and start a fresh local Codex chat.
+Review and trust the toolkit's **UserPromptSubmit**, **PostModelRequest** and
+**PostToolUse** handlers in the hook UI. Existing unrelated hooks are preserved.
+Then work normally; these reports do not make model requests.
+
+```sh
+codex-usage --sessions
+codex-usage --session SESSION_ID
+codex-usage --session SESSION_ID --json
+codex-usage --compare BASELINE_SESSION_ID TOOLKIT_SESSION_ID
+```
+
+The session list includes recent and older attributed sessions, newest first,
+and an unattributed group for legacy events without a session ID. Detailed
+reports include observed turns, attempts, failures/cancellations, input/output,
+known uncached input, recommendation mismatches, agent-tagged attempts,
+distinct agent IDs, tool categories and repeated calls. JSON includes all
+fields and coverage caveats. The comparison helper accepts two distinct
+attributed sessions and reports their metrics side by side; it does not run
+or configure Codex or establish that the implementations are equivalent.
+
+The three hooks observe supported events only. Cache and reasoning counts
+may be subsets of input/output; missing counts are not zero usage. Check
+`withCounts` and `withCacheCounts` against `attempts`. Uncached input sums
+only attempts where both input and cache counts were present and valid.
+Counts include retries and do not represent billing or quota totals.
+
+Tool monitoring counts observed invocations, read-like, test-like, check-like
+and explicit edit calls. The leading shell command heuristic recognizes common
+commands (including Swift and Xcode checks), not every script or compound
+command; it cannot tell how many files were actually read or tests added.
+Repeat detection counts additional invocations with the same shell command
+or supported direct-read arguments and working directory within one session.
+A repeated check after a code change can be necessary; repeats are review
+signals, not automatically waste. A hook delivering the same tool-call ID
+twice is deduplicated in a report. Zero tool observations may mean unavailable,
+untrusted, or unsupported hooks rather than zero tool usage.
+
+Privacy: the tracker does not persist prompt text, source files, messages,
+working directories, commands, tool arguments, results, credentials, or
+error text. For recognized shell and read calls it stores a session-scoped
+keyed fingerprint, not the original input. The randomly generated local
+`usage-fingerprint.key` is private (mode 0600); keep it on your machine and
+do not share it or the raw usage log. Reports omit fingerprints and the key,
+but still include session/turn identifiers and model/usage metadata.
+No telemetry is sent by the toolkit. The existing 5 MiB log cap requires
+archival of `usage.jsonl` to resume logging; tool events fill it faster.
+The monitoring hook emits no model-visible feedback and does not block tools,
+although local process execution adds some wall-clock overhead.
+
+### Native VS Code A/B comparison
+
+First collect a few normal development sessions. Choose a real scoped bug or
+feature and use two disposable Git worktrees from the same commit. Run two
+fresh local VS Code chats with the same prompt, explicit model/effort, project
+instructions and permissions. To isolate the global guidance, preserve the
+existing global AGENTS.md and temporarily remove **only** the toolkit-managed
+block for the baseline. Finish other Codex tasks first, reload the window and
+start a new chat after changing the file; restore the exact original afterwards.
+Keep the same monitoring hooks in both arms and avoid delegation in the pilot.
+Do not delete or roll back the entire user Codex configuration. The instructions
+do not automatically change the active model in an IDE chat.
+
+Record the two session IDs with `codex-usage --sessions`. Independently
+verify the same product acceptance in both worktrees, inspect diffs and
+record elapsed time separately; session timestamps can include idle time.
+Only compare matched, independently accepted tasks. Then run
+`codex-usage --compare BASELINE_SESSION_ID TOOLKIT_SESSION_ID`.
+The helper reports observed metrics, not an end-to-end benchmark or a
+claim of savings. Do not use the same session for both arms. For the first
+observation phase, no duplicate implementation or extra model requests
+are needed.
 
 ## Safety, updates and rollback
 
