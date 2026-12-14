@@ -159,7 +159,21 @@ class Labels(HTMLParser):
         self.signature.append(("decl", decl.lower()))
 
 
-def verify(work, task):
+def node_check(node, code, work, env):
+    status, _, err, timed_out = call(node + ["--input-type=module", "-e", code], cwd=work, env=env)
+    # Don't put source, paths, or raw stderr into reports.
+    if timed_out:
+        return False, "verifier-timeout"
+    if "ERR_ACCESS_DENIED" in err or "bad option: --permission" in err or "unknown option" in err.lower():
+        return False, "node-permission-or-option"
+    return status == 0, None
+
+
+def verify_details(work, task):
+    # Node resolves module paths to their physical location. macOS temporary
+    # directory names commonly contain /var -> /private/var; permission grants
+    # must use the same real path. Never broaden the sandbox to compensate.
+    work = work.resolve(strict=True)
     # Independent acceptance checks are outside the agent's task snapshot.
     # Node's permission mode constrains file writes, subprocesses and workers.
     node = ["node", "--permission", "--allow-fs-read=" + str(work)]
@@ -175,7 +189,10 @@ assert.equal(orderTotal(45),45);
 assert.throws(()=>orderTotal(45,-1), RangeError);
 assert.equal(totalDuration([{duration:2},{duration:3}]),5);
 """
-    regression = regression and call(node + ["--input-type=module", "-e", regression_code], cwd=work, env=verify_env)[0] == 0
+    regression_error = None
+    if regression:
+        regression, regression_error = node_check(node, regression_code, work, verify_env)
+    task_error = None
     if task == "copy":
         parser = Labels()
         try:
@@ -186,8 +203,50 @@ assert.equal(totalDuration([{duration:2},{duration:3}]),5);
         except (OSError, ValueError):
             accepted = False
     else:
-        accepted = call(node + ["--input-type=module", "-e", VERIFY[task]], cwd=work, env=verify_env)[0] == 0
-    return bool(accepted and regression)
+        accepted, task_error = node_check(node, VERIFY[task], work, verify_env)
+    issue = regression_error or task_error
+    return {"task_passed": bool(accepted), "regression_passed": bool(regression),
+            "verification_issue": issue, "acceptance_passed": None if issue else bool(accepted and regression)}
+
+
+def verify(work, task):
+    return verify_details(work, task)["acceptance_passed"] is True
+
+
+def preflight(tasks):
+    # Verify the verifier itself without making model requests or loading auth.
+    # Each task must reject the initial fixture and accept a known-correct edit.
+    with tempfile.TemporaryDirectory(prefix="codex-toolkit-preflight-") as temp:
+        root = Path(temp)
+        for task in tasks:
+            work = root / task
+            make_fixture(work)
+            before = verify_details(work, task)
+            if before["verification_issue"] or not before["regression_passed"] or before["task_passed"]:
+                raise RuntimeError(f"{task}: initial fixture check failed: {before}")
+            if task == "copy":
+                path = work / "src/editor.html"
+                path.write_text(FIXTURE["src/editor.html"].replace(">Save<", ">Export video<"))
+            elif task == "bug":
+                path = work / "src/price.js"
+                path.write_text(FIXTURE["src/price.js"].replace("subtotal - discount", "Math.max(0, subtotal - discount)"))
+            else:
+                path = work / "src/timeline.js"
+                path.write_text(FIXTURE["src/timeline.js"] + """
+export function activeShot(shots, time) {
+  if (time < 0) return null;
+  let end = 0;
+  for (const shot of shots) {
+    end += shot.duration;
+    if (time < end) return shot;
+  }
+  return null;
+}
+""")
+            after = verify_details(work, task)
+            if after["acceptance_passed"] is not True:
+                raise RuntimeError(f"{task}: known-correct fixture rejected: {after}")
+            print(f"Preflight passed: {task} (negative and positive controls; no Codex usage)", flush=True)
 
 
 def changes(work):
@@ -262,10 +321,14 @@ def run_one(run_dir, task, arm, repetition, opts, auth_source):
     metrics = parse_events(out)
     files, tests = changes(work)
     operational = code == 0 and not timeout and metrics["turn_completed"] and metrics["usage"] is not None
-    accepted = verify(work, task) if operational else None
+    verification = (verify_details(work, task) if operational else
+                    {"task_passed": None, "regression_passed": None,
+                     "verification_issue": None, "acceptance_passed": None})
     return {"task": task, "arm": arm, "repetition": repetition, "seconds": elapsed,
-            "exit_code": code, "timeout": timeout, "operational": operational, "acceptance_passed": accepted,
-            "failure_kind": None if operational else failure_kind(code, timeout, err, metrics),
+            "exit_code": code, "timeout": timeout, "operational": operational,
+            **verification,
+            "failure_kind": (verification["verification_issue"] if operational else
+                             failure_kind(code, timeout, err, metrics)),
             "changed_files": files, "test_files_changed": tests,
             "test_cases_added_estimate": added_test_cases(work, tests),
             "unexpected_product_files": [p for p in files if p != EXPECTED_FILES[task] and p not in tests],
@@ -279,7 +342,7 @@ def summary(rows):
     outcomes = []
     for (task, repetition), pair in paired.items():
         a, b = pair.get("baseline"), pair.get("toolkit")
-        if not a or not b or not all(x["operational"] for x in (a,b)):
+        if not a or not b or not all(x["operational"] and not x.get("verification_issue") for x in (a,b)):
             status = "invalid"
         elif not all(x["acceptance_passed"] for x in (a,b)):
             status = "quality-not-matched"
@@ -312,7 +375,9 @@ def summary(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", action="store_true", help="start real Codex requests using your login; otherwise print the plan")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--run", action="store_true", help="start real Codex requests using your login; otherwise print the plan")
+    mode.add_argument("--self-check", action="store_true", help="validate independent acceptance checks without Codex requests")
     parser.add_argument("--model", default="gpt-6.2-sol")
     parser.add_argument("--effort", choices=["low","medium","high","xhigh"], default="medium")
     parser.add_argument("--repetitions", type=int, default=1)
@@ -335,16 +400,23 @@ def main():
     print(f"{len(plan)} real requests if run; {opts.model} / {opts.effort}, paired with agents disabled in both arms.")
     for task,arm,rep in plan:
         print(f"{rep}: {task} / {arm}")
-    if not opts.run:
-        print("Plan only. Add --run to use Codex.")
+    if not opts.run and not opts.self_check:
+        print("Plan only. Add --run to use Codex or --self-check to verify the runner locally.")
         return
-    for binary in ("git","node","codex"):
+    for binary in ("git", "node") + (("codex",) if opts.run else ()):
         if not shutil.which(binary):
             parser.error(f"{binary} is required")
     # Node 22+ permission mode supports independent acceptance checks.
     node_version = call(["node","--version"])[1].strip()
     if int(node_version.split(".")[0].lstrip("v")) < 22:
         parser.error("Node.js 22+ required for benchmark acceptance checks")
+    try:
+        preflight(opts.tasks)
+    except (RuntimeError, OSError) as error:
+        parser.error(f"Preflight failed; no Codex requests started: {error}")
+    if opts.self_check:
+        print("All selected acceptance checks passed. Zero Codex requests.")
+        return
     auth_source = opts.auth_home.expanduser()
     if not (auth_source/"auth.json").is_file() and not os.environ.get("OPENAI_API_KEY"):
         parser.error("No file-backed Codex login or API key in environment. Use a separately authenticated Codex home with --auth-home.")
@@ -358,15 +430,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="codex-toolkit-benchmark-") as temp:
         for i,(task,arm,rep) in enumerate(plan):
             print(f"Running {i+1}/{len(plan)}: {task} / {arm}",flush=True)
-            row=run_one(Path(temp)/str(i),task,arm,rep,opts,auth_source)
+            row=run_one(Path(temp).resolve()/str(i),task,arm,rep,opts,auth_source)
             rows.append(row)
             report={"metadata":metadata,"runs":rows,"summary":summary(rows),
                     "planned_runs":len(plan),"complete":len(rows)==len(plan)}
             output.write_text(json.dumps(report,indent=2)+"\n")
-            print({k:row[k] for k in ("operational","acceptance_passed","failure_kind","usage","seconds","test_files_changed","test_cases_added_estimate","test_commands")},flush=True)
+            print({k:row[k] for k in ("operational","acceptance_passed","task_passed","regression_passed","verification_issue","failure_kind","usage","seconds","test_files_changed","test_cases_added_estimate","test_commands")},flush=True)
             # If session startup fails, do not burn credits on subsequent runs.
-            if not row["operational"]:
-                print("Run failed or usage missing; stopping. Partial report is NOT proof of savings.")
+            if not row["operational"] or row["verification_issue"]:
+                print("Run failed, usage missing, or verifier infrastructure failed; stopping. Partial report is NOT proof of savings.")
                 break
     print(f"Report: {output}")
     print(json.dumps(summary(rows),indent=2))

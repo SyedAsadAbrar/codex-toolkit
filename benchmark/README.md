@@ -14,11 +14,15 @@ using the toolkit in VS Code. From the toolkit checkout:
 
 ```sh
 python3 benchmark/run.py
+python3 benchmark/run.py --self-check
 python3 benchmark/run.py --run
 ```
 
-The first command prints the plan and makes **no model requests**. The second
-runs six real Codex requests (three tasks, two arms) using your account's
+The first command prints the plan and the second verifies all acceptance checks
+against unchanged and known-correct fixtures; **neither makes model requests**.
+Every real run also performs this preflight automatically and aborts before
+using credentials if a verifier rejects a known-correct fixture. The third
+command runs six real Codex requests (three tasks, two arms) using your account's
 available usage. It uses clean temporary Git repositories and isolated
 temporary Codex homes, not your portfolio or active branches. It copies an
 existing file-backed Codex login privately to each temporary home without
@@ -58,7 +62,9 @@ per-run metadata and aggregate results, not raw transcripts or credentials.
   Compare input plus output; cached/reasoning tokens are subsets, not added
   again. Report cache mix separately; usage is not billing cost.
 - Wall-clock generation/implementation duration before independent verification.
-- Acceptance/regression success and operational failures.
+- Separate task acceptance and regression results, operational failures, and
+  verifier infrastructure errors. A verifier failure invalidates the pair
+  instead of being counted as a failed product change.
 - Changed test files, estimated newly added test cases and test command count.
   Command and test case detection are heuristic; review the change scope,
   not test count alone. Repeated commands mean exact command repetition.
@@ -68,6 +74,12 @@ The summary compares total tokens only for **matched passing pairs**. Inspect
 all failures and both arms' pass rates before interpreting savings. A partial
 or unsuccessful execution is not evidence of savings. The report has no
 estimated costs, fake measurements or invented savings.
+
+If both arms fail unexpectedly, inspect `task_passed`, `regression_passed`
+and `verification_issue` in the report. Run `python3 benchmark/run.py --self-check`
+before reusing any model allowance. The verifier resolves temporary directory
+symlinks (including macOS `/var` versus `/private/var`) without broadening Node
+filesystem permissions.
 
 For a slightly stronger sample, use:
 

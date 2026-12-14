@@ -28,6 +28,23 @@ class BenchmarkTest(unittest.TestCase):
             price.write_text(price.read_text().replace("subtotal - discount", "Math.max(0, subtotal - discount)"))
             self.assertTrue(bench.verify(work, "bug"))
 
+    def test_symlinked_temp_directory_accepts_known_correct_copy(self):
+        # Simulate macOS /var -> /private/var: the verifier must allow the
+        # real fixture path, rather than silently rejecting valid imports.
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            actual = root / "actual"
+            actual.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(actual, target_is_directory=True)
+            work = alias / "fixture"
+            bench.make_fixture(work)
+            path = work / "src/editor.html"
+            path.write_text(path.read_text().replace(">Save<", ">Export video<"))
+            verification = bench.verify_details(work, "copy")
+            self.assertEqual(verification, {"task_passed": True, "regression_passed": True,
+                                           "verification_issue": None, "acceptance_passed": True})
+
     def test_usage_and_quality_gate(self):
         events = [
             {"type": "item.completed", "item": {"type": "command_execution", "command": "npm test"}},
@@ -47,6 +64,9 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIsNone(bench.summary([a,b])["matched_token_delta_percent"])
         b["acceptance_passed"] = True
         self.assertAlmostEqual(bench.summary([a,b])["matched_token_delta_percent"], -41.67)
+        b["verification_issue"] = "node-permission-or-option"
+        self.assertEqual(bench.summary([a,b])["pairs"][0]["status"], "invalid")
+        self.assertIsNone(bench.summary([a,b])["matched_token_delta_percent"])
         b["operational"] = False
         self.assertIsNone(bench.summary([a,b])["matched_token_delta_percent"])
 
