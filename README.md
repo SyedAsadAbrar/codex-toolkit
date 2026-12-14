@@ -126,6 +126,17 @@ files have not since been edited. It does not delete usage logs. Existing
 Codex trust records might need review after updates. To disable monitoring,
 disable the hooks in Codex or restore the backup that added them.
 
+## Benchmark
+
+Measure the shared testing and context policy with matched baseline/toolkit
+runs on disposable product fixtures. See [paired benchmark](benchmark/README.md)
+for the plan, real-request opt-in and report interpretation.
+
+```sh
+python3 benchmark/run.py        # plan only
+python3 benchmark/run.py --run  # six actual Codex requests
+```
+
 ## Development
 
 ```sh

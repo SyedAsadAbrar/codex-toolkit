@@ -11,3 +11,4 @@ usage.jsonl*
 managed.json
 backups/
 sessions/
+.benchmark-results/

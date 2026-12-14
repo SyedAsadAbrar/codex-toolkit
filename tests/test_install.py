@@ -50,7 +50,7 @@ class InstallerTest(unittest.TestCase):
             call = subprocess.run([str(bin_dir / "codex-auto"), "--exec", "Fix a typo in main.py"],
                                   cwd=work, env={**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]},
                                   capture_output=True, text=True, check=True)
-            self.assertEqual(call.stdout.splitlines()[0], str(work))
+            self.assertEqual(Path(call.stdout.splitlines()[0]).resolve(), work.resolve())
             self.assertIn("gpt-6-luna", call.stdout)
 
             monitor = home / "global-optimization/usage.mjs"
